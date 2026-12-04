@@ -7,6 +7,7 @@ Uses pyparsing to parse. Main function as of now is evaluator().
 import math
 import numbers
 import operator
+import sys
 
 from functools import reduce
 import numpy
@@ -29,6 +30,55 @@ from pyparsing import (
 )
 
 from . import functions
+
+
+# Python's integers have no maximum size, and an integer power or a factorial
+# is a single C call that holds the GIL until it returns: 9^9^9 would run for
+# about half an hour, and nothing else in the process would run until it was
+# done. So `^`, the factorial functions and `*` each have a limit, and refuse
+# to compute an integer that is over it.
+
+# 2 ** MAX_POWER_BITS is the smallest power of two that is too large for a
+# float. An integer power that is certain to reach it is not computed. Capa
+# compares answers as floats or complex numbers, so it can't grade a larger
+# result anyway. The limit applies to every power in an expression, though,
+# not only to its result: 2^2000/2^1990 is refused as well.
+MAX_POWER_BITS = sys.float_info.max_exp
+
+# The largest argument that the factorial functions accept. Factorials stop
+# fitting in a float after 170!, but the usual way to use one is to divide it
+# by another (fact(200)/(fact(3)*fact(197)) is the number of ways to choose 3
+# things out of 200), so the limit is well above that. 1000! has 8,530 bits
+# and takes microseconds to compute.
+MAX_FACTORIAL_ARGUMENT = 1000
+
+# The integers that `^` and the factorial functions do compute can still be
+# multiplied together, and a product has no maximum size either. A long chain
+# of them (9^341*9^341*...) builds one integer that grows with the length of
+# the expression, in a time that grows with the square of that length: about
+# 8 seconds for 30,000 characters. So an integer product that is certain to
+# reach 2 ** MAX_PRODUCT_BITS is not computed. That takes more than 30 of the
+# largest integers that `^` computes, or 8 of the largest factorials,
+# multiplied together.
+MAX_PRODUCT_BITS = 65536
+
+
+def bounded_factorial(arg):
+    """
+    Return the factorial of `arg`, which may be at most MAX_FACTORIAL_ARGUMENT.
+
+    Anything larger is a ValueError, the same as a negative argument. The
+    message has to contain "factorial": capa looks for that word to choose
+    what to tell the learner.
+    """
+    # Like math.factorial, this raises a TypeError unless `arg` is an integer
+    # (which includes numpy's integers, e.g. the result of `abs(-3)`).
+    number = operator.index(arg)
+    if number > MAX_FACTORIAL_ARGUMENT:
+        raise ValueError(
+            f"factorial() argument should not exceed {MAX_FACTORIAL_ARGUMENT}"
+        )
+    return math.factorial(number)
 
 
 # Functions available by default
@@ -55,8 +105,8 @@ DEFAULT_FUNCTIONS = {
     'arccsc': functions.arccsc,
     'arccot': functions.arccot,
     'abs': numpy.abs,
-    'fact': math.factorial,
-    'factorial': math.factorial,
+    'fact': bounded_factorial,
+    'factorial': bounded_factorial,
     'sinh': numpy.sinh,
     'cosh': numpy.cosh,
     'tanh': numpy.tanh,
@@ -146,12 +196,39 @@ def eval_atom(parse_result):
     return result
 
 
+def bounded_power(base, exponent):
+    """
+    Return `base ** exponent`, unless that would be a huge integer.
+
+    When both are integers and the result is certain to be too large for a
+    float (2 ** MAX_POWER_BITS or more), raise the OverflowError that the same
+    power raises for floats, instead of computing it. Every other power is
+    left to Python (or numpy), as before.
+    """
+    if (
+        isinstance(base, numbers.Integral)
+        and isinstance(exponent, numbers.Integral)
+        and exponent > 0
+    ):
+        # abs(base) >= 2 ** (its bit length - 1), so the result is at least
+        # 2 ** min_bits. For a base of -1, 0 or 1 that is never over the
+        # limit: those powers are cheap whatever the exponent. Any other
+        # power that passes has fewer than 2 * MAX_POWER_BITS bits.
+        min_bits = (abs(int(base)).bit_length() - 1) * int(exponent)
+        if min_bits >= MAX_POWER_BITS:
+            raise OverflowError("integer power is too large to convert to float")
+    return base ** exponent
+
+
 def eval_power(parse_result):
     """
     Take a list of numbers and exponentiate them, right to left.
 
     e.g. [ 2, 3, 2 ] -> 2^3^2 = 2^(3^2) -> 512
     (not to be interpreted (2^3)^2 = 64)
+
+    An integer power that is too large for a float is an OverflowError; see
+    `bounded_power`.
     """
     # `reduce` will go from left to right; reverse the list.
     parse_result = reversed(
@@ -159,7 +236,7 @@ def eval_power(parse_result):
          if isinstance(k, numbers.Number)]  # Ignore the '^' marks.
     )
     # Having reversed it, raise `b` to the power of `a`.
-    power = reduce(lambda a, b: b ** a, parse_result)
+    power = reduce(lambda a, b: bounded_power(b, a), parse_result)
     return power
 
 
@@ -202,17 +279,45 @@ def eval_sum(parse_result):
     return total
 
 
+def bounded_product(left, right):
+    """
+    Return `left * right`, unless that would be a huge integer.
+
+    When both are integers and the result is certain to be
+    2 ** MAX_PRODUCT_BITS or more, raise an OverflowError instead of computing
+    it. Every other product is left to Python (or numpy), as before.
+    """
+    if (
+        isinstance(left, numbers.Integral)
+        and isinstance(right, numbers.Integral)
+        and left
+        and right
+    ):
+        # abs(n) >= 2 ** (n's bit length - 1) for any n but zero, so the
+        # result is at least 2 ** min_bits. A product that passes has at most
+        # MAX_PRODUCT_BITS + 1 bits.
+        min_bits = abs(int(left)).bit_length() + abs(int(right)).bit_length() - 2
+        if min_bits >= MAX_PRODUCT_BITS:
+            raise OverflowError("integer product is too large")
+    return left * right
+
+
 def eval_product(parse_result):
     """
     Multiply the inputs.
 
     [ 1, '*', 2, '/', 3 ] -> 0.66
+
+    An integer product that is too large is an OverflowError; see
+    `bounded_product`.
     """
     prod = 1
+    # The first input is multiplied by that 1. That isn't a product in the
+    # expression, so it isn't checked: `(a*b)` has to give what `a*b` gives.
     current_op = operator.mul
     for token in parse_result:
         if token == '*':
-            current_op = operator.mul
+            current_op = bounded_product
         elif token == '/':
             current_op = operator.truediv
         else:
