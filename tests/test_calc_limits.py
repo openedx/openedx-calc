@@ -1,5 +1,5 @@
 """
-Tests for the limits that keep calc.evaluator from building huge integers.
+Tests for calc's limits on the size of integers and the length of expressions.
 
 Python computes an integer power or a factorial of any size, in one C call
 that holds the GIL until it returns. A few characters such as 9^9^9 used to
@@ -8,6 +8,9 @@ stall the whole process for minutes or hours. See `MAX_POWER_BITS` and
 
 A long chain of integer products builds a huge integer too, one
 multiplication at a time. See `MAX_PRODUCT_BITS`.
+
+A long expression takes the parser a long time, whatever it computes. See
+`MAX_EXPRESSION_LENGTH`.
 """
 
 import math
@@ -16,7 +19,10 @@ import subprocess
 import sys
 import unittest
 
+from pyparsing import ParseException
+
 import calc
+from calc import preview
 
 
 def evaluate(expr):
@@ -184,7 +190,7 @@ class IntegerLimitsTest(unittest.TestCase):
             ('function result', self.LARGE_PRODUCT + '*4*abs(-2^62)'),
             ('chain of powers', '*'.join(['9^341'] * 200)),
             ('8 of the largest factorials', '*'.join(['fact(1000)'] * 8)),
-            ('chain of long numbers', '*'.join(['9' * 4300] * 5)),
+            ('long number and large powers', '9' * 4000 + '*' + '*'.join(['2^1023'] * 52)),
         ]:
             with self.subTest(label), self.assertRaisesRegex(OverflowError, 'product'):
                 evaluate(expr)
@@ -212,6 +218,44 @@ class IntegerLimitsTest(unittest.TestCase):
         for expr in ['a*b', '(a*b)', '((a*b))', '(a*b)+0']:
             with self.subTest(expr):
                 self.assertEqual(calc.evaluator(variables, {}, expr), expected)
+
+
+class ExpressionLengthTest(unittest.TestCase):
+    """
+    An expression of more than 5000 characters is refused without being parsed.
+
+    `calc.evaluator` and `calc.preview.latex_preview` use the same parser, so
+    the limit applies to both.
+    """
+
+    # 2,499 ones and an eleven, which is exactly 5000 characters.
+    LONGEST = '+'.join(['1'] * 2499) + '+11'
+
+    def test_longest_expression(self):
+        """
+        An expression of 5000 characters is evaluated and previewed as before
+        """
+        self.assertEqual(len(self.LONGEST), 5000)
+        self.assertEqual(evaluate(self.LONGEST), 2510)
+        self.assertEqual(preview.latex_preview(self.LONGEST), self.LONGEST)
+
+    def test_expression_too_long(self):
+        """
+        A longer expression is a ParseException, as a syntax error is
+
+        The last one has a syntax error near its start. The error that is
+        raised is the one about its length, so it was not parsed.
+        """
+        for label, expr in [
+            ('one character too many', self.LONGEST + '1'),
+            ('spaces count', self.LONGEST + ' '),
+            ('long sum of factorials', '+'.join(['fact(1000)'] * 1000)),
+            ('long and not valid', '1+*' + '1' * 5000),
+        ]:
+            for function in [evaluate, preview.latex_preview]:
+                with self.subTest(label, function=function.__name__):
+                    with self.assertRaisesRegex(ParseException, 'longer than 5000 characters'):
+                        function(expr)
 
 
 class SlowExpressionsTest(unittest.TestCase):
