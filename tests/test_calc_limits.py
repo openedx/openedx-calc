@@ -258,6 +258,37 @@ class ExpressionLengthTest(unittest.TestCase):
                         function(expr)
 
 
+class DeepNestingTest(unittest.TestCase):
+    """
+    Deeply nested parentheses are refused quickly.
+
+    calc has no limit of its own for this. The parser calls itself for each
+    level of parentheses, and Python's recursion limit stops it after a few
+    dozen levels.
+    """
+
+    def test_nested_parentheses(self):
+        """
+        Parentheses nested ten deep are evaluated and previewed
+        """
+        nested = '(' * 10 + '1' + ')' * 10
+        self.assertEqual(evaluate(nested), 1)
+        self.assertEqual(preview.latex_preview(nested), nested)
+
+    def test_deeply_nested_parentheses(self):
+        """
+        Parentheses nested 1000 deep are a RecursionError
+
+        That is far more levels than the recursion limit allows, so the test
+        doesn't depend on exactly where the limit falls. Callers treat the
+        error as they treat any other invalid input.
+        """
+        nested = '(' * 1000 + '1' + ')' * 1000
+        for function in [evaluate, preview.latex_preview]:
+            with self.subTest(function=function.__name__), self.assertRaises(RecursionError):
+                function(nested)
+
+
 class SlowExpressionsTest(unittest.TestCase):
     """
     Expressions that used to take from seconds to forever fail at once.
