@@ -19,6 +19,7 @@ from pyparsing import (
     Literal,
     MatchFirst,
     Optional,
+    ParseException,
     ParseResults,
     Suppress,
     Word,
@@ -54,13 +55,20 @@ MAX_FACTORIAL_ARGUMENT = 1000
 
 # The integers that `^` and the factorial functions do compute can still be
 # multiplied together, and a product has no maximum size either. A long chain
-# of them (9^341*9^341*...) builds one integer that grows with the length of
-# the expression, in a time that grows with the square of that length: about
-# 8 seconds for 30,000 characters. So an integer product that is certain to
-# reach 2 ** MAX_PRODUCT_BITS is not computed. That takes more than 30 of the
-# largest integers that `^` computes, or 8 of the largest factorials,
-# multiplied together.
+# of them (fact(1000)*fact(1000)*...) builds one integer that grows with the
+# length of the expression, in a time that grows with the square of that
+# length: about 2 seconds for the longest expression that is allowed. So an
+# integer product that is certain to reach 2 ** MAX_PRODUCT_BITS is not
+# computed. That takes more than 30 of the largest integers that `^`
+# computes, or 8 of the largest factorials, multiplied together.
 MAX_PRODUCT_BITS = 65536
+
+# The longest expression that is parsed, in characters. The parser is written
+# in Python, and its time grows with the length of the expression, whatever
+# the expression computes: about 0.2 seconds for 5,000 characters and several
+# seconds for 200,000. A longer expression is a ParseException, the same as a
+# syntax error, which callers already handle.
+MAX_EXPRESSION_LENGTH = 5000
 
 
 def bounded_factorial(arg):
@@ -348,6 +356,9 @@ def evaluator(variables, unary_functions, math_expr, case_sensitive=False):
     -Variables are passed as a dictionary from string to value. They must be
      python numbers.
     -Unary functions are passed as a dictionary from string to function.
+
+    An expression of more than MAX_EXPRESSION_LENGTH characters is a
+    pyparsing.ParseException, as a syntax error is.
     """
     # No need to go further.
     if math_expr.strip() == "":
@@ -463,7 +474,17 @@ class ParseAugmenter:
         Adding the groups and result names makes the `repr()` of the result
         really gross. For debugging, use something like
           print OBJ.tree.asXML()
+
+        An expression of more than MAX_EXPRESSION_LENGTH characters is not
+        parsed. It is a `pyparsing.ParseException`, as a syntax error is.
         """
+        if len(self.math_expr) > MAX_EXPRESSION_LENGTH:
+            raise ParseException(
+                self.math_expr,
+                MAX_EXPRESSION_LENGTH,
+                f"Expression is longer than {MAX_EXPRESSION_LENGTH} characters",
+            )
+
         # 0.33 or 7 or .34 or 16.
         number_part = Word(nums)
         inner_number = (number_part + Optional("." + Optional(number_part))) | ("." + number_part)

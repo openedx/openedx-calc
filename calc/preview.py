@@ -360,7 +360,9 @@ def latex_preview(math_expr, variables=(), functions=(), case_sensitive=False):
     """
     Convert `math_expr` into latex, guaranteeing its parse-ability.
 
-    Analagous to `evaluator`.
+    Analagous to `evaluator`. Like `evaluator`, it raises a
+    pyparsing.ParseException for an expression of more than
+    MAX_EXPRESSION_LENGTH characters (see calc.py).
     """
     # No need to go further
     if math_expr.strip() == "":
